@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -42,6 +43,7 @@ class MainActivity : Activity() {
     private var recognizer: SpeechRecognizer? = null
     private var active = false
     private var sessionId: String? = null
+    private var beepsMuted = false
 
     private val baseUrl get() = prefs.getString("url", "").orEmpty().trim().trimEnd('/')
     private val apiKey get() = prefs.getString("key", "").orEmpty().trim()
@@ -54,6 +56,7 @@ class MainActivity : Activity() {
         talk = Button(this).apply { textSize = 24f; setOnClickListener { if (active) stopConversation("Stopped") else startConversation() } }
         val buttons = LinearLayout(this).apply {
             addView(button("New chat") { sessionId = null; transcript.text = ""; setStatus("New conversation") }, weighted())
+            addView(button("Voice") { pickVoice() }, weighted())
             addView(button("Sign in") { openSignIn() }, weighted())
             addView(button("Settings") { openSettings() }, weighted())
         }
@@ -65,16 +68,80 @@ class MainActivity : Activity() {
             addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         })
 
-        tts = TextToSpeech(this) {}
+        initTts()
+        stopConversation("Tap Talk and speak")
+        if (baseUrl.isEmpty() || apiKey.isEmpty()) openSettings()
+    }
+
+    // ---- voice ----
+
+    /** (Re)creates the speech engine with the saved engine and voice; [then] runs once it is ready. */
+    private fun initTts(then: (() -> Unit)? = null) {
+        if (::tts.isInitialized) tts.shutdown()
+        tts = TextToSpeech(this, { ok ->
+            main.post {
+                if (ok == TextToSpeech.SUCCESS) {
+                    val saved = prefs.getString("voice", null)
+                    tts.voices?.firstOrNull { it.name == saved }?.let { tts.voice = it }
+                }
+                then?.invoke()
+            }
+        }, prefs.getString("engine", null))
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
             override fun onDone(id: String?) { if (id == LAST_UTTERANCE) main.post { if (active) listen() } }
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) = onDone(id)
         })
+    }
 
-        stopConversation("Tap Talk and speak")
-        if (baseUrl.isEmpty() || apiKey.isEmpty()) openSettings()
+    private fun pickVoice() {
+        val voices = tts.voices.orEmpty()
+            .filter { TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
+            .sortedWith(compareBy({ it.locale.language != "en" }, { it.locale.displayName }, { it.name }))
+        val labels = voices.map { "${it.locale.displayName} · ${it.name}" + if (it.isNetworkConnectionRequired) " (online)" else "" }
+        val current = voices.indexOfFirst { it.name == tts.voice?.name }
+        AlertDialog.Builder(this)
+            .setTitle(if (voices.isEmpty()) "No voices installed in this engine" else "Tap a voice to hear it")
+            .setSingleChoiceItems(labels.toTypedArray(), current) { _, i ->
+                tts.voice = voices[i]
+                prefs.edit().putString("voice", voices[i].name).apply()
+                tts.speak("Hello, I'm Jarvis.", TextToSpeech.QUEUE_FLUSH, null, "preview")
+            }
+            .setPositiveButton("Done", null)
+            .setNeutralButton("Change engine") { _, _ -> pickEngine() }
+            .show()
+    }
+
+    private fun pickEngine() {
+        val engines = tts.engines
+        AlertDialog.Builder(this)
+            .setTitle("Voice engine")
+            .setItems(engines.map { it.label }.toTypedArray()) { _, i ->
+                prefs.edit().putString("engine", engines[i].name).remove("voice").apply()
+                initTts { pickVoice() }
+            }
+            .show()
+    }
+
+    /** Android's recognizer beeps every time it starts listening; silence system sounds while we listen. */
+    private fun muteBeeps(mute: Boolean) {
+        if (beepsMuted == mute) return
+        beepsMuted = mute
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        val direction = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+        for (stream in intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM)) {
+            try {
+                audio.adjustStreamVolume(stream, direction, 0)
+            } catch (e: SecurityException) {
+                // Do Not Disturb blocks changing some streams; those beeps are already silent then
+            }
+        }
+    }
+
+    override fun onStop() {
+        muteBeeps(false) // never leave the phone muted when the app is in the background
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -100,6 +167,7 @@ class MainActivity : Activity() {
     private fun stopConversation(message: String) {
         active = false
         recognizer?.cancel()
+        muteBeeps(false)
         tts.stop()
         talk.text = "Talk"
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -116,6 +184,7 @@ class MainActivity : Activity() {
             it.setRecognitionListener(listener)
             recognizer = it
         }
+        muteBeeps(true)
         setStatus("Listening…")
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -188,6 +257,7 @@ class MainActivity : Activity() {
         append("Jarvis", reply)
         val chunks = splitForTts(cleanForSpeech(reply), TextToSpeech.getMaxSpeechInputLength() - 100)
         if (chunks.isEmpty()) return listen()
+        muteBeeps(false) // TTS plays on the music stream
         setStatus("Speaking…  (tap Stop to end)")
         chunks.forEachIndexed { i, chunk ->
             val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
