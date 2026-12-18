@@ -13,6 +13,10 @@ class LoginActivity : Activity() {
         super.onCreate(savedInstanceState)
         val url = intent.getStringExtra("url") ?: return finish()
         val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
+        if (cookies.getCookie(url)?.contains("CF_Authorization") == true) {
+            Toast.makeText(this, "Already signed in to Cloudflare", Toast.LENGTH_LONG).show()
+            return finish()
+        }
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
