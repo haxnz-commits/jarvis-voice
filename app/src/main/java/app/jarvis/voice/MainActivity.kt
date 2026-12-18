@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private var active = false
     private var sessionId: String? = null
     private var beepsMuted = false
+    private val updater by lazy { Updater(this) }
 
     private val baseUrl get() = prefs.getString("url", "").orEmpty().trim().trimEnd('/')
     private val apiKey get() = prefs.getString("key", "").orEmpty().trim()
@@ -71,6 +72,12 @@ class MainActivity : Activity() {
         initTts()
         stopConversation("Tap Talk and speak")
         if (baseUrl.isEmpty() || apiKey.isEmpty()) openSettings()
+        updater.check()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updater.resume()
     }
 
     // ---- voice ----

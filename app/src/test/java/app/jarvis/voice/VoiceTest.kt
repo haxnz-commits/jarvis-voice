@@ -29,6 +29,13 @@ class VoiceTest {
         )
     }
 
+    @Test fun releaseTag() {
+        assertEquals(7, buildNumberOf("v1.0.7"))
+        assertEquals(12, buildNumberOf("1.0.12"))
+        assertNull(buildNumberOf("latest"))
+        assertNull(buildNumberOf("v1.0.7-beta"))
+    }
+
     @Test fun split() {
         assertEquals(emptyList<String>(), splitForTts(""))
         assertEquals(listOf("One. Two."), splitForTts("One. Two."))
